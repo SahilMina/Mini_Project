@@ -100,6 +100,7 @@ class UnlockVaultRequest(BaseModel):
 class AnalyzeRequest(BaseModel):
     text: str = Field(..., min_length=3, description="Student typed reflection or check-in thoughts")
     save_to_vault: bool = Field(True, description="Whether to encrypt and persist in local SQLite vault")
+    use_slm: Optional[bool] = Field(None, description="Whether to use local generative SLM or rapid CBT synthesizer")
 
 
 class VerifyTokenRequest(BaseModel):
@@ -269,7 +270,7 @@ async def unlock_vault(req: UnlockVaultRequest, request: Request):
     """Derives AES key via PBKDF2HMAC and verifies against the canary."""
     user = auth_manager.get_current_user(request)
     if user:
-        auth_res = db_manager.authenticate_user(user["student_id"], req.passphrase)
+        auth_res = db_manager.verify_credentials(user["student_id"], req.passphrase)
         if auth_res:
             user_dict, vault_key = auth_res
             vault.mount_user_key(user["id"], vault_key)
@@ -384,7 +385,8 @@ async def analyze_reflection(req: AnalyzeRequest, request: Request):
         stressors=classification["stressors"],
         recommended_cbt=cbt_title,
         clinical_escalation=triage_result["requires_clinical_escalation"],
-        conversation_context=conversation_context
+        conversation_context=conversation_context,
+        use_slm=req.use_slm if req.use_slm is not None else True
     )
     english_reply = gen_res["english_reply"]
 
@@ -593,7 +595,8 @@ async def analyze_voice_reflection(req: VoiceAnalysisRequest, request: Request):
         model_choice=req.model_choice,
         save_to_vault=req.save_to_vault,
         text_transcript=req.text_transcript,
-        user_id=user_id
+        user_id=user_id,
+        use_slm=req.use_slm if req.use_slm is not None else False
     )
 
     # Record referral in triage queue if High tier

@@ -112,37 +112,42 @@ class ConversationalResponseGenerator:
     """
     On-device conversational response generator.
     Strictly language-agnostic: receives English prompt data, outputs English response.
-    Supports ONNX Runtime GenAI model inference when weights are loaded,
+    Supports Local Small Language Model (SLM) generation (SmolLM2-135M-Instruct) on CPU,
     with an instantaneous clinical CBT synthesis engine fallback.
     """
 
     def __init__(self, model_dir: Optional[str] = None):
-        self.model_dir = model_dir or os.environ.get("SLM_MODEL_PATH", "models/slm_onnx")
+        self.model_dir = model_dir or os.environ.get("SLM_MODEL_PATH", "models/slm")
         self.model = None
         self.tokenizer = None
-        self.tokenizer_stream = None
         self._init_attempted = False
 
-    def _lazy_init_onnx_genai(self):
-        """Attempts to load ONNX GenAI model if available in model_dir."""
+    def _lazy_init_slm(self):
+        """Attempts to load local Small Language Model (SLM) from model_dir."""
         if self._init_attempted:
             return
         self._init_attempted = True
 
         if not os.path.isdir(self.model_dir):
-            logger.info(f"ONNX GenAI model directory '{self.model_dir}' not found. Using Clinical CBT dialogue synthesizer.")
+            logger.info(f"Local SLM directory '{self.model_dir}' not found. Using Clinical CBT dialogue synthesizer.")
             return
 
         try:
-            import onnxruntime_genai as og
-            logger.info(f"Loading ONNX GenAI model from {self.model_dir}...")
-            self.model = og.Model(self.model_dir)
-            self.tokenizer = og.Tokenizer(self.model)
-            self.tokenizer_stream = self.tokenizer.create_stream()
-            logger.info("ONNX GenAI conversational model loaded successfully.")
+            import torch
+            from transformers import AutoModelForCausalLM, AutoTokenizer
+            logger.info(f"Loading local SLM from {self.model_dir} on CPU...")
+            self.tokenizer = AutoTokenizer.from_pretrained(self.model_dir)
+            self.model = AutoModelForCausalLM.from_pretrained(
+                self.model_dir,
+                dtype=torch.float32,
+                low_cpu_mem_usage=True
+            )
+            self.model.eval()
+            logger.info("Local SLM (SmolLM2-135M-Instruct) loaded successfully on CPU.")
         except Exception as e:
-            logger.warning(f"Could not load ONNX GenAI model from {self.model_dir}: {e}. Defaulting to clinical dialogue engine.")
+            logger.warning(f"Could not load local SLM from {self.model_dir}: {e}. Defaulting to clinical dialogue engine.")
             self.model = None
+            self.tokenizer = None
 
     def generate(
         self,
@@ -151,7 +156,8 @@ class ConversationalResponseGenerator:
         stressors: Optional[List[str]] = None,
         recommended_cbt: Optional[str] = None,
         clinical_escalation: bool = False,
-        conversation_context: Optional[str] = None
+        conversation_context: Optional[str] = None,
+        use_slm: bool = True
     ) -> Dict[str, Any]:
         """
         Generates an empathetic English conversational response.
@@ -166,31 +172,32 @@ class ConversationalResponseGenerator:
         active_stressors = stressors or ["General Academic Tension"]
         primary_domain = self._identify_primary_domain(active_stressors, query_english)
 
-        # Attempt ONNX GenAI model inference if loaded
-        self._lazy_init_onnx_genai()
-        if self.model and self.tokenizer:
-            try:
-                reply, p_tok, c_tok = self._infer_onnx_genai(
-                    query_english=query_english,
-                    stress_tier=tier_norm,
-                    primary_domain=primary_domain,
-                    recommended_cbt=recommended_cbt,
-                    clinical_escalation=clinical_escalation,
-                    conversation_context=conversation_context
-                )
-                latency = round((time.perf_counter() - t0) * 1000.0, 2)
-                return {
-                    "english_reply": reply,
-                    "engine": "ONNXRuntime-GenAI",
-                    "model_name": "Qwen2.5-0.5B-Instruct-ONNX",
-                    "latency_ms": latency,
-                    "prompt_tokens": p_tok,
-                    "completion_tokens": c_tok
-                }
-            except Exception as e:
-                logger.error(f"ONNX GenAI generation failed: {e}. Falling back to clinical dialogue synthesis.")
+        # Attempt local SLM (SmolLM2-135M-Instruct) generation if requested
+        if use_slm:
+            self._lazy_init_slm()
+            if self.model is not None and self.tokenizer is not None:
+                try:
+                    reply, p_tok, c_tok = self._infer_slm(
+                        query_english=query_english,
+                        stress_tier=tier_norm,
+                        primary_domain=primary_domain,
+                        recommended_cbt=recommended_cbt,
+                        clinical_escalation=clinical_escalation,
+                        conversation_context=conversation_context
+                    )
+                    latency = round((time.perf_counter() - t0) * 1000.0, 2)
+                    return {
+                        "english_reply": reply,
+                        "engine": "SmolLM2-135M-Instruct (Local SLM)",
+                        "model_name": "SmolLM2-135M-Instruct",
+                        "latency_ms": latency,
+                        "prompt_tokens": p_tok,
+                        "completion_tokens": c_tok
+                    }
+                except Exception as e:
+                    logger.error(f"Local SLM generation failed: {e}. Falling back to clinical dialogue synthesis.")
 
-        # High-Speed Deterministic Clinical CBT Dialogue Synthesis (<0.5ms)
+        # High-Speed Deterministic Clinical CBT Dialogue Synthesis (<0.5ms fallback)
         reply = self._synthesize_cbt_dialogue(
             query_english=query_english,
             tier=tier_norm,
@@ -285,40 +292,70 @@ class ConversationalResponseGenerator:
                 return match.group(1).title()
         return None
 
-    def _infer_onnx_genai(
+    def _infer_slm(
         self,
         query_english: str,
         stress_tier: str,
         primary_domain: str,
         recommended_cbt: Optional[str],
-        clinical_escalation: bool
+        clinical_escalation: bool,
+        conversation_context: Optional[str] = None
     ):
-        """Runs autoregressive token generation using ONNX Runtime GenAI on CPU."""
-        import onnxruntime_genai as og
+        """Runs autoregressive token generation using local SLM (SmolLM2-135M-Instruct) on CPU."""
+        import torch
 
         system_prompt = (
             "You are an empathetic, clinical academic mental health counselor at Central University of Karnataka. "
             f"The student is experiencing {stress_tier} stress regarding {primary_domain}. "
-            "Respond warmly, validate their feelings, and suggest one immediate grounding or CBT exercise in 2-3 sentences. "
-            "Keep it calm, conversational, and encouraging."
+            "Respond warmly, validate their feelings, and suggest a simple grounding or study tip in 2-3 sentences. "
+            "Do NOT use bullet points, numbered lists, or numbering (do not write '1.' or '2.'). "
+            "Speak directly in a single, continuous paragraph of 2 to 3 soothing, complete sentences. "
+            "Be positive, calming, and concise."
         )
+        subject_hint = self._extract_subject_mention(query_english)
+        if subject_hint:
+            system_prompt += f" Mention their subject '{subject_hint}' with practical, calming encouragement."
 
-        full_prompt = f"<|im_start|>system\n{system_prompt}<|im_end|>\n<|im_start|>user\n{query_english}<|im_end|>\n<|im_start|>assistant\n"
-        tokens = self.tokenizer.encode(full_prompt)
+        if conversation_context and len(conversation_context.strip()) > 10:
+            system_prompt += f" Keeping our earlier discussion in mind:\n{conversation_context[-200:]}. Acknowledge this context warmly."
 
-        params = og.GeneratorParams(self.model)
-        params.set_search_options(max_length=len(tokens) + 128, temperature=0.7, top_p=0.9)
-        params.input_ids = tokens
+        messages = [
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": query_english}
+        ]
+        prompt = self.tokenizer.apply_chat_template(messages, tokenize=False, add_generation_prompt=True)
+        inputs = self.tokenizer(prompt, return_tensors="pt")
+        with torch.no_grad():
+            outputs = self.model.generate(
+                **inputs,
+                max_new_tokens=80,
+                temperature=0.6,
+                top_p=0.9,
+                do_sample=True,
+                pad_token_id=self.tokenizer.eos_token_id,
+                repetition_penalty=1.15
+            )
+        gen_tokens = outputs[0][len(inputs["input_ids"][0]):]
+        reply = self.tokenizer.decode(gen_tokens, skip_special_tokens=True).strip()
 
-        generator = og.Generator(self.model, params)
-        generated_tokens = []
+        # Strip any dangling list markers or trailing numbering (e.g. " 1.", " 2.")
+        import re
+        reply = re.sub(r'\s*\d+\.?\s*$', '', reply).strip()
 
-        while not generator.is_done():
-            generator.compute_logits()
-            generator.generate_next_token()
-            token = generator.get_next_tokens()[0]
-            generated_tokens.append(token)
+        # Cleanly truncate to the last complete sentence
+        if not reply.endswith((".", "!", "?")):
+            last_punct = max(reply.rfind("."), reply.rfind("!"), reply.rfind("?"))
+            if last_punct > 20:
+                reply = reply[:last_punct + 1].strip()
 
-        reply = self.tokenizer.decode(generated_tokens).strip()
-        return reply, len(tokens), len(generated_tokens)
+        # Final strip of any trailing list markers that may have appeared before the punctuation
+        reply = re.sub(r'\s*\d+\.?\s*$', '', reply).strip()
+
+        # Contextual continuity prefix if prior dialogue exists and was not explicitly referenced
+        if conversation_context and len(conversation_context.strip()) > 10:
+            if not any(w in reply.lower() for w in ["earlier", "discussed", "mentioned", "discussion", "mind", "placement", "reflection", "experience"]):
+                reply = f"Keeping our earlier discussion in mind: {reply}"
+
+        return reply, len(inputs["input_ids"][0]), len(gen_tokens)
+
 

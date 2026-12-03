@@ -59,7 +59,8 @@ class VoicePipeline:
         model_choice: str = "auto",
         save_to_vault: bool = True,
         text_transcript: Optional[str] = None,
-        user_id: Optional[int] = None
+        user_id: Optional[int] = None,
+        use_slm: bool = True
     ) -> Dict[str, Any]:
         """
         Executes end-to-end voice screening pipeline:
@@ -127,7 +128,8 @@ class VoicePipeline:
             stress_tier=fused_tier,
             stressors=classification["stressors"],
             recommended_cbt=cbt_title,
-            clinical_escalation=triage_result["requires_clinical_escalation"]
+            clinical_escalation=triage_result["requires_clinical_escalation"],
+            use_slm=use_slm
         )
         english_reply = gen_res["english_reply"]
 

@@ -82,6 +82,7 @@ class VoiceAnalysisRequest(BaseModel):
     model_choice: str = Field("auto", description="Model backend: 'indicwav2vec', 'indicconformer', 'dhruva', or 'auto'")
     save_to_vault: bool = Field(True, description="Whether to encrypt and store in AES-256-GCM vault")
     text_transcript: Optional[str] = Field(None, description="Optional live recognized speech transcript from client")
+    use_slm: Optional[bool] = Field(None, description="Whether to use local generative SLM or rapid CBT synthesizer")
 
 
 class AcousticBiomarkers(BaseModel):

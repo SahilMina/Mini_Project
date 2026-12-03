@@ -383,9 +383,11 @@
                     throw new Error(data.detail || "Authentication failed.");
                 }
 
-                // Cache passphrase in sessionStorage so client-side actions have unlock confirmation
+                // Cache passphrase in sessionStorage & localStorage so client-side actions have unlock confirmation
                 sessionStorage.setItem("cuk_vault_passphrase", password);
                 sessionStorage.setItem("cuk_user_profile", JSON.stringify(data.user));
+                localStorage.setItem("cuk_vault_passphrase", password);
+                localStorage.setItem("cuk_user_profile", JSON.stringify(data.user));
 
                 // Redirect to main reflection chat app
                 window.location.href = "/";
@@ -441,6 +443,8 @@
                 const loginData = await loginRes.json();
                 sessionStorage.setItem("cuk_vault_passphrase", password);
                 sessionStorage.setItem("cuk_user_profile", JSON.stringify(loginData.user));
+                localStorage.setItem("cuk_vault_passphrase", password);
+                localStorage.setItem("cuk_user_profile", JSON.stringify(loginData.user));
 
                 window.location.href = "/";
             } catch (err) {

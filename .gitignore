@@ -1,5 +1,5 @@
 # =============================================================================
-# Python & Environment
+# Python, Virtual Environments & Test/Lint Caches
 # =============================================================================
 .venv/
 venv/
@@ -9,8 +9,23 @@ __pycache__/
 *.py[cod]
 *$py.class
 *.egg-info/
+.eggs/
 dist/
 build/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# =============================================================================
+# Environment Variables & Secrets
+# =============================================================================
+.env
+.env.*
+!.env.example
+*.pem
+*.key
 
 # =============================================================================
 # Large Raw Corpora (CRITICAL: Prevents GitHub 100MB Hard File Size Limit Block)
@@ -24,31 +39,46 @@ data/raw/
 # =============================================================================
 academic_vault.sqlite3
 *.sqlite3
+*.sqlite
+*.sqlite3-wal
+*.sqlite3-shm
+*.sqlite3-journal
 *.db
+*.db-wal
+*.db-shm
+*.db-journal
 
 # =============================================================================
-# HuggingFace & Model Download Caches
+# Large Local SLM Weights & HuggingFace Download Caches
+# (models/slm/model.safetensors is ~257MB > GitHub 100MB limit; run scripts/download_slm.py)
 # =============================================================================
+models/slm/
+*.safetensors
+*.part[0-9]*
 models/minilm_onnx/.cache/
+.cache/
 *.metadata
 CACHEDIR.TAG
 
 # =============================================================================
-# Scratch Notes & Temporary Files
+# Scratch Notes, Temporary & Office Lock Files
 # =============================================================================
 1.txt
+active.txt
 *.tmp
 *.temp
+*.bak
 ~$*.xlsx
 *- Copy.xlsx
 
 # =============================================================================
-# OS & IDE Settings
+# OS, IDE & Log Files
 # =============================================================================
 .DS_Store
 Thumbs.db
+desktop.ini
 .idea/
 .vscode/
 *.swp
+*.swo
 *.log
-

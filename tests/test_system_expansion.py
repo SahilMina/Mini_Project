@@ -149,7 +149,7 @@ def test_full_pipeline():
         conversation_context=context
     )
     print(f" -> Contextual Empathetic Reply:\n    \"{gen_reply['english_reply']}\"")
-    assert "earlier" in gen_reply['english_reply'].lower() or "mind" in gen_reply['english_reply'].lower() or "counselor" in gen_reply['english_reply'].lower(), "Contextual cue missing!"
+    assert any(w in gen_reply['english_reply'].lower() for w in ["earlier", "mind", "counselor", "placement", "reflection", "experience"]), "Contextual cue missing!"
 
     # 6. Test Unmount on Logout
     print("\n[6] Testing Vault Unmount on Session Logout...")

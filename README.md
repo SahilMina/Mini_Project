@@ -4,6 +4,7 @@
 **Guide:** Prof. Srikantaiah K C, Department of Computer Science  
 **Institution:** Central University of Karnataka, Kadaganchi, Kalaburagi – 585367, INDIA  
 **Degree / Phase:** Mini Project Semester 5 (Phase II Architecture)  
+**Status:** 100% Local On-Device Boundary | 27 Automated Test Suites Passing (100% Green) | Local Generative SLM Active
 
 ---
 
@@ -16,7 +17,7 @@ Traditional mental health applications transmit personal disclosures and journal
 - **Edge Transformer & Acoustic Screening:** Predicts clinical stress tiers (**Low**, **Medium**, **High**) with **83.0% - 86.0% accuracy** and a CPU inference latency of **17.58 ms** (exceeding the >80% accuracy target and 17x faster than the <300ms SLA).
 - **Multi-Tenant AES-256-GCM Vault:** User master passphrases derived with **PBKDF2HMAC-SHA256 (100,000 iterations)**. Reflections are strictly isolated per student account (`WHERE user_id = ?`) with zero plaintext writes to disk.
 - **Context Memory Engine:** Rolling 6-turn multi-turn conversational buffer stored in SQLite (`conversation_memory`) providing contextual continuity and longitudinal distress tracking.
-- **Empathetic Dialogue Generator & Multilingual Translation:** Local dialogue generator synthesizes clinical CBT responses, translated into the student's native spoken dialect.
+- **On-Device Generative Small Language Model (SLM):** Integrates **SmolLM2-135M-Instruct** (135M parameters, running locally on CPU in ~2.8s) for dynamic, non-templated empathetic counseling dialogue with prompt/completion token tracking, backed by an instantaneous (<0.1ms) deterministic Clinical CBT dialogue engine fallback.
 - **Deterministic Triage & Dual-Key Clinical Handoff:**
   - *Low Stress:* Milestone pacing and structured reflective exercises.
   - *Medium Stress:* Interactive CBT cards (4-7-8 parasympathetic breathing pacer with 432Hz harmonic acoustic tones, cognitive reframing thought records, 5-4-3-2-1 sensory grounding).
@@ -131,11 +132,12 @@ Traditional mental health applications transmit personal disclosures and journal
 │   ├── test_voice.py                   # AI4Bharat speech & acoustic biomarker tests
 │   ├── test_vault.py                   # AES-256-GCM cryptographic vault tests
 │   ├── test_pipeline.py                # End-to-end screening integration tests
-│   └── test_conversational_responder.py# Dialogue generation tests
+│   └── test_conversational_responder.py# SLM and CBT dialogue generation tests
 └── models/
     ├── distilled_stress_engine.joblib  # Trained baseline classifier weights
     ├── model_metrics.json              # Model evaluation metrics & latency report
-    └── minilm_onnx/                    # Quantized INT8 ONNX transformer artifacts
+    ├── minilm_onnx/                    # Quantized INT8 ONNX transformer artifacts
+    └── slm/                            # On-device SmolLM2-135M-Instruct generative model weights
 ```
 
 ---

@@ -43,14 +43,15 @@ let cbtAudioPlaying = false;
 let allVaultEntries = [];
 let currentAuthUser = null;
 
-function initApp() {
+async function initApp() {
     setupSidebarControls();
     setupComposerControls();
     setupVoicePipelineUI();
-    checkUserSession();
-    fetchVaultStatus();
-    fetchVaultEntries();
-    fetchModelMetrics();
+    await checkUserSession();
+    await ensureVaultUnlocked();
+    await fetchVaultStatus();
+    await fetchVaultEntries();
+    await fetchModelMetrics();
 }
 
 async function checkUserSession() {
@@ -121,6 +122,8 @@ async function handleLogout() {
     } catch (e) {}
     sessionStorage.removeItem("cuk_vault_passphrase");
     sessionStorage.removeItem("cuk_user_profile");
+    localStorage.removeItem("cuk_vault_passphrase");
+    localStorage.removeItem("cuk_user_profile");
     window.location.reload();
 }
 
@@ -269,26 +272,28 @@ function setupComposerControls() {
    Reflection Submission (Text or Voice)
    ========================================================================== */
 async function ensureVaultUnlocked() {
-    if (vaultState.is_initialized && !vaultState.is_unlocked) {
-        const cached = sessionStorage.getItem("cuk_vault_passphrase");
-        if (cached) {
-            try {
-                const res = await fetch("/api/vault/unlock", {
-                    method: "POST",
-                    headers: { "Content-Type": "application/json" },
-                    body: JSON.stringify({ passphrase: cached })
-                });
-                if (res.ok) {
-                    const statusRes = await fetch("/api/vault/status");
-                    if (statusRes.ok) {
-                        vaultState = await statusRes.json();
-                        updateVaultUI();
-                    }
-                }
-            } catch (e) {
-                console.warn("Auto-unlock error:", e);
+    const cached = sessionStorage.getItem("cuk_vault_passphrase") || localStorage.getItem("cuk_vault_passphrase");
+    if (!cached) return;
+    if (vaultState && vaultState.is_unlocked) return;
+
+    try {
+        const res = await fetch("/api/vault/unlock", {
+            method: "POST",
+            credentials: "include",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ passphrase: cached })
+        });
+        if (res.ok) {
+            sessionStorage.setItem("cuk_vault_passphrase", cached);
+            localStorage.setItem("cuk_vault_passphrase", cached);
+            const statusRes = await fetch("/api/vault/status", { credentials: "include" });
+            if (statusRes.ok) {
+                vaultState = await statusRes.json();
+                updateVaultUI();
             }
         }
+    } catch (e) {
+        console.warn("Auto-unlock error:", e);
     }
 }
 
@@ -350,7 +355,8 @@ async function submitTextReflection(text) {
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
                 text: text,
-                save_to_vault: true
+                save_to_vault: true,
+                use_slm: true
             })
         });
 
@@ -383,6 +389,9 @@ async function submitVoiceReflection(optionalCaption) {
     const textInput = document.getElementById("reflection-input");
     const langSelect = document.getElementById("voice-language-select");
     const lang = langSelect ? langSelect.value : "en-IN";
+
+    // Ensure vault is unlocked if user already entered passphrase in this browser session
+    await ensureVaultUnlocked();
 
     // 1. Determine initial spoken transcript text (from live recognition, preset, or caption)
     const initialTranscript = voiceState.clientTranscript || optionalCaption || (textInput ? textInput.value.trim() : "");
@@ -419,7 +428,8 @@ async function submitVoiceReflection(optionalCaption) {
                 language: lang,
                 model_choice: "auto",
                 save_to_vault: true,
-                text_transcript: clientTranscript || null
+                text_transcript: clientTranscript || null,
+                use_slm: true
             })
         });
 
@@ -1153,11 +1163,18 @@ async function startVoiceRecording() {
                     if (fullText) {
                         voiceState.clientTranscript = fullText;
                         if (liveText) liveText.textContent = fullText;
+                        const textInput = document.getElementById("reflection-input");
+                        if (textInput && !textInput.value.trim()) {
+                            textInput.placeholder = `Spoken: "${fullText}"`;
+                        }
                     }
                 };
 
                 recognizer.onerror = (e) => {
                     console.log("Web Speech API notice:", e.error);
+                    if (e.error === "network" && liveText && !voiceState.clientTranscript) {
+                        liveText.innerHTML = `<span style="color:#38bdf8;">🎙️ Live Vocal Input Active (On-Device ASR)</span> &mdash; Speak into your microphone`;
+                    }
                 };
 
                 recognizer.start();
@@ -1298,7 +1315,8 @@ function handleRecordingComplete() {
         if (attachedTranscript) attachedTranscript.style.display = "flex";
         if (attachedTranscriptContent) attachedTranscriptContent.textContent = `“${voiceState.clientTranscript}”`;
     } else {
-        if (attachedTranscript) attachedTranscript.style.display = "none";
+        if (attachedTranscript) attachedTranscript.style.display = "flex";
+        if (attachedTranscriptContent) attachedTranscriptContent.textContent = "🎙️ Voice reflection captured. On-device AI4Bharat ASR will transcribe audio.";
     }
 
     if (sendBtn) sendBtn.disabled = false;
@@ -1306,6 +1324,39 @@ function handleRecordingComplete() {
     const reader = new FileReader();
     reader.onloadend = () => {
         voiceState.currentAudioBase64 = reader.result;
+        // Asynchronously transcribe audio with on-device ASR if client-side browser speech didn't transcribe
+        if (!voiceState.clientTranscript || voiceState.clientTranscript.trim().length === 0) {
+            const langSelect = document.getElementById("voice-language-select");
+            const lang = langSelect ? langSelect.value : "en-IN";
+            if (attachedTranscriptContent) {
+                attachedTranscriptContent.textContent = "⏳ Transcribing vocal reflection with on-device AI4Bharat ASR...";
+            }
+            fetch("/api/voice/transcribe", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                    audio_base64: voiceState.currentAudioBase64,
+                    language: lang,
+                    model_choice: "auto"
+                })
+            })
+            .then(res => res.ok ? res.json() : null)
+            .then(data => {
+                if (data && data.transcription && data.transcription.trim().length > 0) {
+                    voiceState.clientTranscript = data.transcription.trim();
+                    if (attachedTranscriptContent) {
+                        attachedTranscriptContent.textContent = `“${voiceState.clientTranscript}”`;
+                    }
+                    const textInput = document.getElementById("reflection-input");
+                    if (textInput && !textInput.value.trim()) {
+                        textInput.placeholder = `Spoken: "${voiceState.clientTranscript}"`;
+                    }
+                }
+            })
+            .catch(err => {
+                console.log("On-device transcribe background call:", err);
+            });
+        }
     };
     reader.readAsDataURL(wavBlob);
 }
@@ -1322,13 +1373,41 @@ function handleVoiceFileUpload(e) {
         const attachedTag = document.getElementById("audio-attached-tag");
         const attachedName = document.getElementById("audio-attached-name");
         const attachedTranscript = document.getElementById("audio-attached-transcript");
+        const attachedTranscriptContent = document.getElementById("attached-transcript-content");
         const sendBtn = document.getElementById("btn-send");
 
         if (audioElement) audioElement.src = reader.result;
         if (attachedTag) attachedTag.style.display = "flex";
         if (attachedName) attachedName.textContent = `${file.name} (${Math.round(file.size / 1024)} KB)`;
-        if (attachedTranscript) attachedTranscript.style.display = "none";
+        if (attachedTranscript) attachedTranscript.style.display = "flex";
+        if (attachedTranscriptContent) attachedTranscriptContent.textContent = "⏳ Transcribing audio file with on-device AI4Bharat ASR...";
         if (sendBtn) sendBtn.disabled = false;
+
+        const langSelect = document.getElementById("voice-language-select");
+        const lang = langSelect ? langSelect.value : "en-IN";
+        fetch("/api/voice/transcribe", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+                audio_base64: reader.result,
+                language: lang,
+                model_choice: "auto"
+            })
+        })
+        .then(res => res.ok ? res.json() : null)
+        .then(data => {
+            if (data && data.transcription && data.transcription.trim().length > 0) {
+                voiceState.clientTranscript = data.transcription.trim();
+                if (attachedTranscriptContent) {
+                    attachedTranscriptContent.textContent = `“${voiceState.clientTranscript}”`;
+                }
+                const textInput = document.getElementById("reflection-input");
+                if (textInput && !textInput.value.trim()) {
+                    textInput.placeholder = `Spoken: "${voiceState.clientTranscript}"`;
+                }
+            }
+        })
+        .catch(err => console.log("Uploaded audio transcribe:", err));
     };
     reader.readAsDataURL(file);
 }
@@ -1455,6 +1534,23 @@ function drawLiveWaveform() {
     const bufferLength = voiceState.analyser.frequencyBinCount;
     const dataArray = new Uint8Array(bufferLength);
     voiceState.analyser.getByteTimeDomainData(dataArray);
+
+    // Audio level calculation for dynamic live feedback when offline
+    const liveText = document.getElementById("voice-live-text");
+    if (liveText && (!voiceState.clientTranscript || voiceState.clientTranscript.length === 0)) {
+        let sum = 0;
+        for (let i = 0; i < bufferLength; i++) {
+            const val = (dataArray[i] - 128) / 128;
+            sum += val * val;
+        }
+        const rms = Math.sqrt(sum / bufferLength);
+        if (rms > 0.012) {
+            const bars = [" ", "▂", "▃", "▄", "▅", "▆", "▇", "█"];
+            const level = Math.min(7, Math.floor((rms - 0.012) * 50));
+            const meter = bars[level] || "▃";
+            liveText.innerHTML = `<span style="color:#22c55e;">🎙️ Live Vocal Input Detected [${meter}${meter}${meter}]</span> &mdash; Speak freely; on-device ASR will transcribe`;
+        }
+    }
 
     ctx.fillStyle = "rgba(0, 0, 0, 0.4)";
     ctx.fillRect(0, 0, width, height);
@@ -1879,6 +1975,7 @@ async function handleVaultAuthSubmit(e) {
 
         const data = await res.json();
         sessionStorage.setItem("cuk_vault_passphrase", passphrase);
+        localStorage.setItem("cuk_vault_passphrase", passphrase);
         closeAllModals();
         await fetchVaultStatus();
         await fetchVaultEntries();
@@ -1902,6 +1999,8 @@ async function handleVaultLock() {
     try {
         sessionStorage.removeItem("cuk_vault_passphrase");
         sessionStorage.removeItem("cuk_user_profile");
+        localStorage.removeItem("cuk_vault_passphrase");
+        localStorage.removeItem("cuk_user_profile");
         const res = await fetch("/api/vault/lock", { method: "POST", credentials: "include" });
         const data = await res.json();
         await fetchVaultStatus();
